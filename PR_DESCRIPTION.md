@@ -1,6 +1,6 @@
 # `train_window`, configurable data quality checks, and fail-fast on model errors
 
-> **Where this PR is.** It is opened inside the fork (`lbruand-db/many-model-forecasting`), against `feature/subhourly-freq`, the branch of upstream PR #240. The upstream organisation has an IP allow list that blocked the machine this was prepared on. To move it upstream, open `feature/train-window-dq` against `databricks-industry-solutions/many-model-forecasting` once #240 is merged, or stacked on it.
+> **Where this PR is.** It targets the fork (`lbruand-db/many-model-forecasting`), base `feature/subhourly-freq`, the branch of upstream PR #240, and not the upstream repository. The upstream organisation has an IP allow list that blocked the machine this was prepared on. To move it upstream, open `feature/train-window-dq` against `databricks-industry-solutions/many-model-forecasting` once #240 is merged, or stacked on it.
 
 **All defaults are unchanged.** A run that sets none of the new parameters trains on the same data, removes the same series, handles errors the same way, and writes the same rows to tables with the same schemas. The one visible difference is in the log: removed series are now logged at WARNING. No metric definition or output table changes.
 
