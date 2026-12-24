@@ -15,6 +15,7 @@ from sktime.performance_metrics.forecasting import (
 import mlflow
 from mmf_sa.exceptions import DataPreparationError, ModelPredictionError, UnsupportedMetricError
 from mmf_sa import frequency as _frequency
+from mmf_sa.train_window import window_start
 from mmf_sa.intervals.quantiles import (
     MIN_SAMPLES_FOR_QUANTILES, forecast_levels, quantile_columns, quantile_maps, sorted_quantiles,
 )
@@ -240,6 +241,11 @@ class ForecastingRegressor(BaseEstimator, RegressorMixin):
     ) -> pd.DataFrame:
         """
         Performs backtesting using the provided pandas DataFrame, start timestamp, group id, stride and SparkSession.
+        The history before each origin is expanding, or limited to its last params.train_window steps (see
+        mmf_sa.train_window), for every column alike. Local models are refitted on it, foundation models get it as
+        their context, and global models only as the history they compute their lags from: they are not retrained at
+        each origin. With train_window, a series without any history in the window of an origin is logged and left
+        out of that origin.
         Parameters:
             self (Forecaster): A Forecaster object.
             df (pd.DataFrame): A pandas DataFrame.
@@ -256,6 +262,7 @@ class ForecastingRegressor(BaseEstimator, RegressorMixin):
         curr_date = start + self.one_ts_offset
         # print("end_date = ", end_date)
 
+        train_window = self.params.get("train_window")
         results = []
 
         while curr_date + self.prediction_length_offset <= end_date + self.one_ts_offset:
@@ -267,6 +274,11 @@ class ForecastingRegressor(BaseEstimator, RegressorMixin):
                         df[self.params["date_col"]]
                         < np.datetime64(curr_date + self.prediction_length_offset)
                 )]
+            if train_window is not None:
+                _df, actuals_df, nothing_left = self._limit_to_train_window(_df, actuals_df, curr_date, train_window)
+                if nothing_left:
+                    curr_date += stride_offset
+                    continue
 
             # backtest_retrain for global models is currently not supported
             # if backtest_retrain and self.params["model_type"] == "global":
@@ -294,6 +306,26 @@ class ForecastingRegressor(BaseEstimator, RegressorMixin):
         res_df = pd.DataFrame(results, columns=[self.params["group_id"], *EvaluationRow._fields[1:]])
 
         return res_df
+
+    def _limit_to_train_window(
+            self, hist_df: pd.DataFrame, actuals_df: pd.DataFrame, curr_date, train_window: int
+    ) -> Tuple[pd.DataFrame, pd.DataFrame, bool]:
+        """
+        One backtest window with its history cut to the train_window steps before curr_date.
+        Returns: the history, the actuals of the series that still have one (the others are logged), and whether
+        there is nothing left to forecast because of the cut.
+        """
+        date_col, group_col = self.params["date_col"], self.params["group_id"]
+        hist_df = hist_df[hist_df[date_col] >= np.datetime64(window_start(curr_date, self.frequency, train_window))]
+        has_history = actuals_df[group_col].isin(hist_df[group_col].unique())
+        missing = actuals_df.loc[~has_history, group_col].unique().tolist()
+        if missing or hist_df.empty:
+            series = f"{len(missing)} series (e.g. {missing[0]!r})" if missing else "any series"
+            _logger.warning(
+                f"{self.model_name()}: no history in the train_window of {train_window} steps before {curr_date} for "
+                f"{series}; this backtest window has no row for them.")
+        nothing_left = hist_df.empty or (len(missing) > 0 and not has_history.any())
+        return hist_df, actuals_df[has_history], nothing_left
 
     def series_metrics(
             self, pred_df: pd.DataFrame, val_df: pd.DataFrame, curr_date, long_format: bool = False

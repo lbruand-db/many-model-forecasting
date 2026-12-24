@@ -45,6 +45,7 @@ def run_forecast(
     run_id: str = None,
     conf: Union[str, Dict[str, Any], OmegaConf] = None,
     prediction_intervals: Dict[str, Any] = None,
+    train_window: Optional[int] = None,
 ) -> str:
 ```
 
@@ -228,7 +229,7 @@ Foundation models leverage pre-trained weights:
 
 ### Backtesting Algorithm
 
-The `backtest` method in `ForecastingRegressor` implements extending window validation:
+The `backtest` method in `ForecastingRegressor` implements extending window validation (or a window of fixed length, see [Calibration windows](#calibration-windows)):
 
 ```python
 def backtest(self, df: pd.DataFrame, start: pd.Timestamp, ...) -> pd.DataFrame:
@@ -237,7 +238,7 @@ def backtest(self, df: pd.DataFrame, start: pd.Timestamp, ...) -> pd.DataFrame:
     
     # Walk forward through time
     while curr_date + self.prediction_length_offset <= end_date:
-        # Create training window
+        # Create training window (with train_window: only its last train_window steps)
         train_df = df[df[date_col] < curr_date]
         
         # Create validation window
@@ -262,7 +263,7 @@ The system supports multiple out-of-the-box evaluation metrics:
 
 ### How Backtesting Works
 
-Backtesting uses an **expanding window** strategy to evaluate model performance across multiple historical points. Three parameters control this process:
+By default, backtesting uses an **expanding window** strategy to evaluate model performance across multiple historical points. Three parameters control this process:
 
 | Parameter | Description |
 |---|---|
@@ -285,6 +286,38 @@ minute of the backtest period. `evaluation_output` stores each local model fitte
 (`model_pickle`), and these grow with the length of the history.
 
 An optional `train_predict_ratio` parameter (default 1) sets the minimum ratio of training data points to `prediction_length`. During data quality checks, any time series with fewer training points than `train_predict_ratio × prediction_length` is excluded.
+
+### Calibration windows
+
+By default, a model sees all the history before each forecast origin. `train_window` limits it to the last `train_window` steps of `freq`, in the backtest and at scoring:
+
+```python
+run_forecast(..., freq="D", train_window=56)     # the 8 weeks before each origin
+run_forecast(..., freq="15min", train_window=56 * 96)
+```
+
+At an origin `t` (the first forecast step), a series' history is the rows with `t - train_window steps <= date_col < t`. The rules (`mmf_sa/train_window.py`):
+
+- **Time, not rows.** A gap in a series does not stretch its window: the model gets fewer rows. A series with no row at all in the window of a backtest origin is logged at WARNING and has no evaluation row for that origin.
+- **Per series.** At scoring, and to fit global models, the window ends at each series' own last known target.
+- **Every column.** The regressors are cut at the same rows as the target. The future rows of the `dynamic_future_*` regressors are always kept.
+
+| Model type | What `train_window` limits |
+|---|---|
+| Local | The history each fit sees, at every backtest origin and at scoring. |
+| Foundation | The context, at every backtest origin and at scoring. The model's own maximum context still applies. |
+| Global | The training data of the final model and of the backtest model (the last `train_window` steps of each), and the history passed to `predict` at every origin and at scoring, for the lags. The backtest model is still trained **once**, before the backtest period: global models are not retrained per origin. |
+
+`train_window` must be a positive integer, otherwise `run_forecast` raises `ConfigurationError`. A warning is logged for each active model whose settings need a longer history: two seasons for the seasonal models, the largest lag (plus the differencing) for MLForecast, `input_size + prediction_length` for NeuralForecast. The data quality checks are independent of it: they look at the full history, so `train_predict_ratio` counts all the points before the backtest period, not only those in the window.
+
+**Running a grid of windows.** Averaging the forecasts of several windows is more robust to structural breaks than any single one. Make one run per window, with a suffix of `use_case_name` to tell them apart in the output tables, which have no `train_window` column, and in the names of the registered models:
+
+```python
+for window in (56, 84, 364, 728):
+    run_forecast(..., freq="D", use_case_name=f"day_ahead_w{window}", train_window=window)
+```
+
+The runs can append to the same `evaluation_output` and `scoring_output`; combine them there on `use_case`. To calibrate the intervals of one window, pass its name as `use_case` to `calibrate_intervals`.
 
 ### Backtesting by Model Type
 

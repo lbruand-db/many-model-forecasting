@@ -10,6 +10,7 @@ promoted_props:
   - num_nodes
   - backtest_length
   - stride
+  - train_window
   - static_features
   - dynamic_future_numerical
   - dynamic_future_categorical

@@ -6,6 +6,9 @@ resample: false
 
 train_predict_ratio: 1
 
+# Calibration window: steps of history before each forecast origin (null: all of it, an expanding window).
+train_window: null
+
 accelerator: cpu
 
 static_features:

@@ -2,7 +2,7 @@ __version__ = "0.0.1"
 import logging
 import pathlib
 import sys
-from typing import Union, Any, Dict, List
+from typing import Union, Any, Dict, List, Optional
 import importlib.resources as pkg_resources
 import pandas as pd
 import yaml
@@ -11,6 +11,7 @@ from omegaconf.basecontainer import BaseContainer
 from pyspark.sql import SparkSession, DataFrame
 from mmf_sa.Forecaster import Forecaster
 from mmf_sa import frequency as _frequency
+from mmf_sa.train_window import validate_train_window
 from mmf_sa.reconciliation import run_reconciliation_multilevel
 from mmf_sa.intervals.calibrator import calibrate_intervals
 
@@ -62,6 +63,7 @@ def run_forecast(
     conf: Union[str, Dict[str, Any], OmegaConf] = None,
     prediction_intervals: Dict[str, Any] = None,
     register_models: bool = None,
+    train_window: Optional[int] = None,
 ) -> str:
 
     """
@@ -103,6 +105,7 @@ def run_forecast(
         conf (Union[str, Dict[str, Any], OmegaConf]): A configuration object.
         prediction_intervals (Dict[str, Any]): Prediction-interval settings, merged over the `prediction_intervals` block of the configuration (see the "Prediction Intervals" section of the README). E.g. {"enabled": True, "levels": [80, 95]}. Default is None, which keeps the configuration as is (disabled in the shipped configurations).
         register_models (bool): A boolean specifying whether to register the final global and foundation models in Unity Catalog under model_output. When False, the models are only logged to the MLflow experiment, model_output is not used, and scoring loads the final models from the experiment. Default is None, which keeps the configuration's value (True when the configuration does not set it).
+        train_window (int): The calibration window: the number of freq steps of history each model sees before a forecast origin t, i.e. the rows with t - train_window steps <= date_col < t. It is a span of time, so gaps do not stretch it, and applies per series, to the target and the regressors alike; the future rows of the dynamic_future_* regressors are always kept. It applies at every backtest origin and at scoring: local models are fitted on the window, foundation models get it as their context. Global models are fitted on the last train_window steps of their training data and compute their lags from the window, but are not retrained at each backtest origin. Must be a positive integer. To compare or average several windows, make one run per window with a use_case_name suffix (e.g. "_w56"). Default is None, which keeps the configuration's value (null in the shipped configurations: an expanding window, all the history).
 
     Returns:
     Dict[str, Union[int, str]]: A dictionary with an integer and a string as values.
@@ -166,6 +169,8 @@ def run_forecast(
         _conf["backtest_retrain"] = backtest_retrain
     if train_predict_ratio is not None:
         _conf["train_predict_ratio"] = train_predict_ratio
+    if train_window is not None:
+        _conf["train_window"] = validate_train_window(train_window)
     if experiment_path is not None:
         _conf["experiment_path"] = experiment_path
     if evaluation_output is not None:

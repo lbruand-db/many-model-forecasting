@@ -32,6 +32,7 @@ from mmf_sa.models.abstract_model import ForecastingRegressor, collect_sorted, w
 from mmf_sa.models import ModelRegistry
 from mmf_sa.data_quality_checks import DataQualityChecks
 from mmf_sa import frequency as _frequency
+from mmf_sa.train_window import last_train_window, minimum_history, validate_train_window
 from mmf_sa.intervals.config import interval_levels, requested_quantiles, resolve_prediction_intervals_conf
 from mmf_sa.intervals.quantiles import quantile_columns, quantile_maps
 from mmf_sa.intervals.scoring import QUANTILE_MAP_TYPE, QUANTILES_FIELD, add_interval_columns
@@ -102,9 +103,11 @@ class Forecaster:
         else:
             self.run_id = str(uuid.uuid4())
         self.data_conf = data_conf
+        validate_train_window(self.conf.get("train_window"))
         self.conf["prediction_intervals"] = resolve_prediction_intervals_conf(
             self.conf.get("prediction_intervals"))
         self.model_registry = ModelRegistry(self.conf)
+        self.check_train_windows()
         self.spark = spark
         self.serverless = bool(self.conf.get("serverless", False))
         self.register_models = bool(self.conf.get("register_models", True))
@@ -120,6 +123,23 @@ class Forecaster:
             )
         self.backtest_offset = _backtest_offset(self.conf["freq"], self.conf["backtest_length"])
         self.run_date = datetime.now()
+
+    def check_train_windows(self):
+        """Warns about each active model whose settings need more history than train_window (minimum_history)."""
+        for model_name in self.model_registry.get_active_model_keys():
+            model_conf = self.model_registry.get_model_conf(model_name)
+            train_window = validate_train_window(model_conf.get("train_window"))
+            needed = minimum_history(model_conf) if train_window is not None else None
+            if needed is not None and train_window < needed:
+                _logger.warning(
+                    f"train_window={train_window} is shorter than the {needed} steps of history that {model_name} "
+                    "needs with its settings (seasons, lags or input size); it may fail or lose its seasonality.")
+
+    def limit_history(self, df: pd.DataFrame, model_conf) -> pd.DataFrame:
+        """The last train_window steps of each series of df, with its future rows (see last_train_window)."""
+        return last_train_window(
+            df, self.conf["group_id"], self.conf["date_col"], self.conf["target"],
+            _frequency.try_parse(self.conf["freq"]), model_conf.get("train_window"))
 
     def set_mlflow_experiment(self):
         """
@@ -451,6 +471,10 @@ class Forecaster:
     def evaluate_global_model(self, model_conf):
         """
         Evaluate a global model using the provided model configuration. Trains and registers the model.
+        With train_window, the final and the backtest models are fitted on the last train_window steps of their
+        training data (per series), and the backtest passes the same span of history to predict, for the lags. The
+        backtest model is still trained once, before the backtest period: retraining global models at each backtest
+        origin is not supported.
         Parameters:
             self (Forecaster): A Forecaster object.
             model_conf (dict): A dictionary specifying the model configuration.
@@ -464,7 +488,7 @@ class Forecaster:
             # First, we train the model on the entire history (train_df, val_df).
             # Then, we log this model as our final model, and register it in Unity Catalog if register_models is set.
             final_model = self.model_registry.get_model(model_name)
-            final_model.fit(pd.concat([train_df, val_df]))
+            final_model.fit(self.limit_history(pd.concat([train_df, val_df]), model_conf))
             input_example = train_df[train_df[self.conf['group_id']] == train_df[self.conf['group_id']] \
                         .unique()[0]].sort_values(by=[self.conf['date_col']])
             model_info = final_model.register(
@@ -475,7 +499,7 @@ class Forecaster:
             )
             # Next, we train the model only with train_df, log it as the backtest model and run detailed backtesting
             model = self.model_registry.get_model(model_name)
-            model.fit(pd.concat([train_df]))
+            model.fit(self.limit_history(pd.concat([train_df]), model_conf))
             backtest_model_info = model.register(
                 model=model,
                 registered_model_name=None,
@@ -725,6 +749,9 @@ class Forecaster:
         pdf[model.params["date_col"]] = pd.to_datetime(pdf[model.params["date_col"]])
         pdf.sort_values(by=model.params["date_col"], inplace=True)
         group_id = pdf[model.params["group_id"]].iloc[0]
+        pdf = last_train_window(
+            pdf, model.params["group_id"], model.params["date_col"], model.params["target"], model.frequency,
+            model.params.get("train_window"))
         res_df, model_fitted = model.forecast(pdf)
         try:
             data = [
@@ -761,7 +788,7 @@ class Forecaster:
         print(f"Running scoring for {model_conf['name']}...")
         model, model_uri = self.get_model_for_scoring(model_conf)
         score_df, removed = self.prepare_data_for_global_model("scoring")
-        prediction_df = model.predict(score_df)
+        prediction_df = model.predict(self.limit_history(score_df, model_conf))
         if prediction_df[self.conf["date_col"]].dtype.type != np.datetime64:
             prediction_df[self.conf["date_col"]] = prediction_df[
                 self.conf["date_col"]
@@ -805,6 +832,7 @@ class Forecaster:
         model = self.get_model_with_native_quantiles(model_conf)
         score_df, removed = self.prepare_data_for_global_model("scoring")
         forecast_spark = None if self.serverless else self.spark
+        score_df = self.limit_history(score_df, model_conf)
         prediction_df, model_pretrained = model.forecast(score_df, spark=forecast_spark)
         q_cols = list(quantile_columns(prediction_df).values())
         if self.intervals_enabled:
