@@ -48,6 +48,7 @@ def run_forecast(
     train_window: Optional[int] = None,
     data_quality_thresholds: Optional[Dict[str, Any]] = None,
     require_common_end_date: bool = True,
+    raise_on_model_error: bool = False,
 ) -> str:
 ```
 
@@ -208,6 +209,14 @@ def evaluate_models(self):
             self.evaluate_foundation_model(model_conf)
 ```
 
+### Model errors
+
+By default, `evaluate_models` logs the errors of a model and goes on: the run succeeds, and `evaluation_output` lacks the rows of the models, or of the single series, that failed. A global or foundation model that failed its evaluation is not scored. (An error that fails the scoring of a whole model is always raised; one series that fails gets a NULL forecast.)
+
+With `run_forecast(raise_on_model_error=True)`, the first error is logged and then raised, whether it fails a model or one of its series, for example because a day is missing from its backtest period. The models after it do not run; the rows that the models before it wrote stay in the output tables. On a cluster, Spark first retries the failing task of a local model (`spark.task.maxFailures`).
+
+A series that does not cover a backtest window of the panel is such an error for global and foundation models, so do not combine `raise_on_model_error=True` with `require_common_end_date=False` for them, unless the series do end together.
+
 ### Local Model Evaluation
 
 Local models are evaluated using Spark's `applyInPandas` for distributed processing:
@@ -327,7 +336,7 @@ run_forecast(..., freq="15min", train_window=56 * 96)
 
 At an origin `t` (the first forecast step), a series' history is the rows with `t - train_window steps <= date_col < t`. The rules (`mmf_sa/train_window.py`):
 
-- **Time, not rows.** A gap in a series does not stretch its window: the model gets fewer rows. A series with no row at all in the window of a backtest origin is logged at WARNING and has no evaluation row for that origin.
+- **Time, not rows.** A gap in a series does not stretch its window: the model gets fewer rows. A series with no row at all in the window of a backtest origin is logged at WARNING and has no evaluation row for that origin (or fails the run, with [`raise_on_model_error`](#model-errors)).
 - **Per series.** At scoring, and to fit global models, the window ends at each series' own last known target.
 - **Every column.** The regressors are cut at the same rows as the target. The future rows of the `dynamic_future_*` regressors are always kept.
 

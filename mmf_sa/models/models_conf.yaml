@@ -11,6 +11,7 @@ promoted_props:
   - backtest_length
   - stride
   - train_window
+  - raise_on_model_error
   - static_features
   - dynamic_future_numerical
   - dynamic_future_categorical

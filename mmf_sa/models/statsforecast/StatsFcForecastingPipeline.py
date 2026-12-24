@@ -158,6 +158,8 @@ class StatsFcForecaster(ForecastingRegressor):
                 forecast_df = self.model.predict(self.params["prediction_length"], _future_exogenous,
                                                  **level_kwargs)
             except Exception as e:
+                if self.params.get("raise_on_model_error"):
+                    raise
                 print(
                     f"Removing group_id {df[self.params.group_id][0]} as future exogenous "
                     f"regressors are not provided.")

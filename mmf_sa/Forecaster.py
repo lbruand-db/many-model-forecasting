@@ -106,6 +106,7 @@ class Forecaster:
         validate_train_window(self.conf.get("train_window"))
         DataQualityThresholds.from_conf(self.conf.get("data_quality_thresholds"))
         self._removed_series_logged = False
+        self.raise_on_model_error = bool(self.conf.get("raise_on_model_error", False))
         self.conf["prediction_intervals"] = resolve_prediction_intervals_conf(
             self.conf.get("prediction_intervals"))
         self.model_registry = ModelRegistry(self.conf)
@@ -324,6 +325,8 @@ class Forecaster:
     def evaluate_models(self) -> set:
         """
         Trains and evaluates all models from the active models list.
+        A model that fails is logged and the next ones still run, unless raise_on_model_error is set: then its error
+        is raised, after it is logged.
         Parameters: self (Forecaster): A Forecaster object.
         Returns: failed_models (set): A set of model names that failed evaluation.
             Only global and foundation models are tracked because they register
@@ -347,6 +350,8 @@ class Forecaster:
                     f"Error has occurred while evaluating model {model_name}: {repr(err)}",
                     exc_info=err,
                 )
+                if self.raise_on_model_error:
+                    raise
                 if model_conf["model_type"] in ("global", "foundation"):
                     failed_models.add(model_name)
             except Exception as err:
@@ -354,6 +359,8 @@ class Forecaster:
                     f"Unexpected error while evaluating model {model_name}: {repr(err)}",
                     exc_info=err,
                 )
+                if self.raise_on_model_error:
+                    raise
                 if model_conf["model_type"] in ("global", "foundation"):
                     failed_models.add(model_name)
             print(f"Finished evaluating {model_name}")
@@ -435,7 +442,8 @@ class Forecaster:
     ) -> pd.DataFrame:
         """
         A static method that evaluates a single local model using the provided pandas DataFrame and model.
-        If the evaluation for a single group fails, it returns an empty DataFrame without failing the entire process.
+        If the evaluation for a single group fails, it returns an empty DataFrame without failing the entire process,
+        unless the model's raise_on_model_error is set.
         Parameters:
             pdf (pd.DataFrame): A pandas DataFrame.
             model (ForecastingRegressor): A ForecastingRegressor object.
@@ -471,6 +479,8 @@ class Forecaster:
                 exc_info=err,
                 stack_info=True,
             )
+            if model.params.get("raise_on_model_error"):
+                raise
             return empty_result
         except Exception as err:
             _logger.error(
@@ -478,6 +488,8 @@ class Forecaster:
                 exc_info=err,
                 stack_info=True,
             )
+            if model.params.get("raise_on_model_error"):
+                raise
             return empty_result
 
     def evaluate_global_model(self, model_conf):
@@ -672,6 +684,8 @@ class Forecaster:
         Scores the models using the provided model configuration.
         Models whose evaluation failed are skipped to avoid "resource does not
         exist" errors when retrieving from the model registry.
+        An error that fails a whole model is always raised; raise_on_model_error also logs it with the model's name,
+        and raises the errors of single series, which score_one_local_model otherwise replaces with NULL forecasts.
         Parameters:
             self (Forecaster): A Forecaster object.
             failed_models (set, optional): Model names that failed evaluation and
@@ -687,12 +701,17 @@ class Forecaster:
                 continue
             model_conf = self.model_registry.get_model_conf(model_name)
             print(f"Started scoring with {model_name}")
-            if model_conf["model_type"] == "global":
-                self.score_global_model(model_conf)
-            elif model_conf["model_type"] == "local":
-                self.score_local_model(model_conf)
-            elif model_conf["model_type"] == "foundation":
-                self.score_foundation_model(model_conf)
+            try:
+                if model_conf["model_type"] == "global":
+                    self.score_global_model(model_conf)
+                elif model_conf["model_type"] == "local":
+                    self.score_local_model(model_conf)
+                elif model_conf["model_type"] == "foundation":
+                    self.score_foundation_model(model_conf)
+            except Exception as err:
+                if self.raise_on_model_error:
+                    _logger.error(f"Error while scoring model {model_name}: {repr(err)}", exc_info=err)
+                raise
             print(f"Finished scoring with {model_name}")
         print("Finished run_scoring")
 
@@ -751,7 +770,7 @@ class Forecaster:
         """
         A static method that scores a single local model using the provided pandas DataFrame and model.
         If the scoring for one time series fails, it returns an empty DataFrame instead of failing the
-        entire process.
+        entire process, unless the model's raise_on_model_error is set.
         Parameters:
             pdf (pd.DataFrame): A pandas DataFrame.
             model (ForecastingRegressor): A ForecastingRegressor object.
@@ -779,6 +798,8 @@ class Forecaster:
                 exc_info=err,
                 stack_info=True,
             )
+            if model.params.get("raise_on_model_error"):
+                raise
             data = [group_id, None, None, None] + ([None] if with_quantiles else [])
         except Exception as err:
             _logger.error(
@@ -786,6 +807,8 @@ class Forecaster:
                 exc_info=err,
                 stack_info=True,
             )
+            if model.params.get("raise_on_model_error"):
+                raise
             data = [group_id, None, None, None] + ([None] if with_quantiles else [])
         res_df = pd.DataFrame(
             columns=[

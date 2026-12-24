@@ -245,7 +245,7 @@ class ForecastingRegressor(BaseEstimator, RegressorMixin):
         mmf_sa.train_window), for every column alike. Local models are refitted on it, foundation models get it as
         their context, and global models only as the history they compute their lags from: they are not retrained at
         each origin. With train_window, a series without any history in the window of an origin is logged and left
-        out of that origin.
+        out of that origin (or raises with params.raise_on_model_error).
         Parameters:
             self (Forecaster): A Forecaster object.
             df (pd.DataFrame): A pandas DataFrame.
@@ -313,7 +313,8 @@ class ForecastingRegressor(BaseEstimator, RegressorMixin):
         """
         One backtest window with its history cut to the train_window steps before curr_date.
         Returns: the history, the actuals of the series that still have one (the others are logged), and whether
-        there is nothing left to forecast because of the cut.
+        there is nothing left to forecast because of the cut. A series without history raises with
+        params.raise_on_model_error.
         """
         date_col, group_col = self.params["date_col"], self.params["group_id"]
         hist_df = hist_df[hist_df[date_col] >= np.datetime64(window_start(curr_date, self.frequency, train_window))]
@@ -321,9 +322,12 @@ class ForecastingRegressor(BaseEstimator, RegressorMixin):
         missing = actuals_df.loc[~has_history, group_col].unique().tolist()
         if missing or hist_df.empty:
             series = f"{len(missing)} series (e.g. {missing[0]!r})" if missing else "any series"
-            _logger.warning(
+            message = (
                 f"{self.model_name()}: no history in the train_window of {train_window} steps before {curr_date} for "
                 f"{series}; this backtest window has no row for them.")
+            _logger.warning(message)
+            if self.params.get("raise_on_model_error"):
+                raise DataPreparationError(message)
         nothing_left = hist_df.empty or (len(missing) > 0 and not has_history.any())
         return hist_df, actuals_df[has_history], nothing_left
 
@@ -339,7 +343,8 @@ class ForecastingRegressor(BaseEstimator, RegressorMixin):
                 the last prediction_length rows of each series are used.
             val_df (pd.DataFrame): The actuals, one row per series and step.
             curr_date: The start of the backtest window.
-        Returns: List[EvaluationRow]. Series whose metric cannot be computed are logged and skipped.
+        Returns: List[EvaluationRow]. Series whose metric cannot be computed are logged and skipped, or raise with
+            params.raise_on_model_error.
         """
         metric_name = self.params["metric"]
         metric = metric_function(metric_name)
@@ -363,8 +368,12 @@ class ForecastingRegressor(BaseEstimator, RegressorMixin):
                                           b"", quantiles.get(key)))
             except (ModelPredictionError, DataPreparationError) as err:
                 _logger.warning(f"Failed to calculate metric for key {key}: {err}")
+                if self.params.get("raise_on_model_error"):
+                    raise
             except Exception as err:
                 _logger.warning(f"Unexpected error calculating metric for key {key}: {err}")
+                if self.params.get("raise_on_model_error"):
+                    raise
         return rows
 
     def calculate_metrics(
