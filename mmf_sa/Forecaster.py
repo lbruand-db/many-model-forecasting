@@ -30,7 +30,7 @@ from pyspark.sql.types import (
 from pyspark.sql.functions import lit, col, posexplode, to_date, countDistinct
 from mmf_sa.models.abstract_model import ForecastingRegressor, collect_sorted, warn_once
 from mmf_sa.models import ModelRegistry
-from mmf_sa.data_quality_checks import DataQualityChecks
+from mmf_sa.data_quality_checks import DataQualityChecks, DataQualityThresholds
 from mmf_sa import frequency as _frequency
 from mmf_sa.train_window import last_train_window, minimum_history, validate_train_window
 from mmf_sa.intervals.config import interval_levels, requested_quantiles, resolve_prediction_intervals_conf
@@ -104,6 +104,8 @@ class Forecaster:
             self.run_id = str(uuid.uuid4())
         self.data_conf = data_conf
         validate_train_window(self.conf.get("train_window"))
+        DataQualityThresholds.from_conf(self.conf.get("data_quality_thresholds"))
+        self._removed_series_logged = False
         self.conf["prediction_intervals"] = resolve_prediction_intervals_conf(
             self.conf.get("prediction_intervals"))
         self.model_registry = ModelRegistry(self.conf)
@@ -171,6 +173,16 @@ class Forecaster:
             return df_val
         return self.spark.read.table(self.conf[key])
 
+    def run_quality_checks(self, src_df: DataFrame, verbose: bool = False) -> Tuple[DataFrame, list]:
+        """
+        The data quality checks on the training data: (clean data, removed series). They run again for every model,
+        with the same outcome, so the removed series are only logged the first time.
+        """
+        checks = DataQualityChecks(src_df, self.conf, self.spark)
+        result = checks.run(verbose=verbose, log_removed=not self._removed_series_logged)
+        self._removed_series_logged = True
+        return result
+
     def data_source(self, key: str):
         """The DataFrame (data_conf) or table name (conf) given for a data source, or None."""
         value = (self.data_conf or {}).get(key)
@@ -203,7 +215,7 @@ class Forecaster:
             removed (List[str]): A list of strings specifying the removed groups.
         """
         src_df = self.resolve_source("train_data")
-        src_df, removed = DataQualityChecks(src_df, self.conf, self.spark).run()
+        src_df, removed = self.run_quality_checks(src_df)
 
         # This block runs when preparing data for scoring
         if (mode == "scoring") and self.has_separate_scoring_data():
@@ -249,7 +261,7 @@ class Forecaster:
         """
         print("Run quality checks")
         src_df = self.resolve_source("train_data")
-        clean_df, removed = DataQualityChecks(src_df, self.conf, self.spark).run(verbose=True)
+        clean_df, removed = self.run_quality_checks(src_df, verbose=True)
         print("Finished quality checks")
         print("Starting evaluate_score")
         failed_models = set()
@@ -358,7 +370,7 @@ class Forecaster:
         """
         with mlflow.start_run(experiment_id=self.experiment_id):
             src_df = self.resolve_source("train_data")
-            src_df, removed = DataQualityChecks(src_df, self.conf, self.spark).run()
+            src_df, removed = self.run_quality_checks(src_df)
 
             # Specifying the output schema for Pandas UDF
             output_schema = StructType(
@@ -692,7 +704,7 @@ class Forecaster:
             model_conf (dict): A dictionary specifying the model configuration.
         """
         src_df = self.resolve_source("train_data")
-        src_df, removed = DataQualityChecks(src_df, self.conf, self.spark).run()
+        src_df, removed = self.run_quality_checks(src_df)
         # Check if external regressors are provided and if the framework is statsforecast.
         # External regressors are supported only with statsforecast models.
         if self.has_separate_scoring_data() and (model_conf["framework"] == "StatsForecast"):

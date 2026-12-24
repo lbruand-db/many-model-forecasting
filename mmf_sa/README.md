@@ -46,6 +46,8 @@ def run_forecast(
     conf: Union[str, Dict[str, Any], OmegaConf] = None,
     prediction_intervals: Dict[str, Any] = None,
     train_window: Optional[int] = None,
+    data_quality_thresholds: Optional[Dict[str, Any]] = None,
+    require_common_end_date: bool = True,
 ) -> str:
 ```
 
@@ -99,6 +101,33 @@ The `DataQualityChecks` class (`mmf_sa/data_quality_checks.py`) provides compreh
 2. **Training Period Validation**: Ensures that backtest_length contains at least one prediction_length (mandatory)
 3. **Missing Data Detection**: Identifies and handles missing values (optional)
 4. **Negative Value Validation**: Detects negative target values (optional)
+
+#### Configuring the optional checks
+
+The optional checks run with `data_quality_check=True`, and remove the series that fail one. Two parameters of `run_forecast` change what they accept:
+
+```python
+run_forecast(
+    ...,
+    data_quality_check=True,
+    data_quality_thresholds={"negative_data_threshold": None},  # prices and signed volumes can be negative
+    require_common_end_date=False,                              # keep the series that end before the others
+)
+```
+
+| `data_quality_thresholds` key | Default | Meaning |
+|---|---|---|
+| `missing_data_threshold` | 0.2 | With `resample=True`, the largest share of missing steps. (With `resample=False`, one missing step removes the series.) |
+| `negative_data_threshold` | 0.2 | The largest share of negative values. `None` disables the check; the training period check then counts negative values as data too, rather than positive values only. |
+| `min_train_predict_ratio` | `train_predict_ratio` | The smallest ratio of training points to `prediction_length`. When set, it replaces `train_predict_ratio`. |
+
+An unknown key raises `ConfigurationError`.
+
+`require_common_end_date=True` (the default) requires every series to reach the last timestamp of the panel. The steps between a series' last timestamp and the panel's are treated as missing entries: with `resample=False` the series is removed, with `resample=True` it is removed above `missing_data_threshold` and otherwise padded with **zeros** up to the panel's end. With `False`, only the gaps inside a series count, and the series keeps its own end: local models backtest it up to that end, while global and foundation models, which share the panel's backtest windows, have no evaluation row for the windows it does not cover. At scoring, every model forecasts it from its own last timestamp; its future regressors must cover those steps, and the models that take them from the steps after the panel's end (Chronos-2, TimesFM, NeuralForecast, MLForecast) are better run on series with a common end.
+
+Each removed series is logged at WARNING with its reason, followed by one line per reason with the number of series.
+
+> **Negative targets.** Disabling the check keeps the series, but the statsforecast, Prophet, MLForecast and NeuralForecast models still clip the target and their forecasts at 0. Only the foundation models (Chronos, TimesFM, Moirai and the `FF*` models) forecast negative values. Local models are also evaluated against the clipped actuals, so on a series with negative values their metrics are not comparable with those of the other models.
 
 
 ## Model Management System

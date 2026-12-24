@@ -10,6 +10,7 @@ from omegaconf import OmegaConf
 from omegaconf.basecontainer import BaseContainer
 from pyspark.sql import SparkSession, DataFrame
 from mmf_sa.Forecaster import Forecaster
+from mmf_sa.data_quality_checks import DataQualityThresholds
 from mmf_sa import frequency as _frequency
 from mmf_sa.train_window import validate_train_window
 from mmf_sa.reconciliation import run_reconciliation_multilevel
@@ -64,6 +65,8 @@ def run_forecast(
     prediction_intervals: Dict[str, Any] = None,
     register_models: bool = None,
     train_window: Optional[int] = None,
+    data_quality_thresholds: Optional[Dict[str, Any]] = None,
+    require_common_end_date: bool = True,
 ) -> str:
 
     """
@@ -106,6 +109,8 @@ def run_forecast(
         prediction_intervals (Dict[str, Any]): Prediction-interval settings, merged over the `prediction_intervals` block of the configuration (see the "Prediction Intervals" section of the README). E.g. {"enabled": True, "levels": [80, 95]}. Default is None, which keeps the configuration as is (disabled in the shipped configurations).
         register_models (bool): A boolean specifying whether to register the final global and foundation models in Unity Catalog under model_output. When False, the models are only logged to the MLflow experiment, model_output is not used, and scoring loads the final models from the experiment. Default is None, which keeps the configuration's value (True when the configuration does not set it).
         train_window (int): The calibration window: the number of freq steps of history each model sees before a forecast origin t, i.e. the rows with t - train_window steps <= date_col < t. It is a span of time, so gaps do not stretch it, and applies per series, to the target and the regressors alike; the future rows of the dynamic_future_* regressors are always kept. It applies at every backtest origin and at scoring: local models are fitted on the window, foundation models get it as their context. Global models are fitted on the last train_window steps of their training data and compute their lags from the window, but are not retrained at each backtest origin. Must be a positive integer. To compare or average several windows, make one run per window with a use_case_name suffix (e.g. "_w56"). Default is None, which keeps the configuration's value (null in the shipped configurations: an expanding window, all the history).
+        data_quality_thresholds (Dict[str, Any]): Thresholds of the data quality checks, merged over the configuration's. Only relevant when data_quality_check is True. Keys: missing_data_threshold (default 0.2: with resample, the largest share of missing steps), negative_data_threshold (default 0.2: the largest share of negative values; None disables the check, for targets such as electricity prices or signed volumes) and min_train_predict_ratio (replaces train_predict_ratio). Unknown keys raise ConfigurationError. Default is None, which keeps the configuration's values.
+        require_common_end_date (bool): Whether every series must reach the last timestamp of train_data. Only relevant when data_quality_check is True. When True, the steps that a series lacks at its end count as missing: the series is removed, or padded with zeros when resample is True and they are within missing_data_threshold. When False, only the gaps inside a series count, and a series that ends early is kept, and forecast from its own last timestamp. Default is True, which keeps the configuration's value (True when the configuration does not set it).
 
     Returns:
     Dict[str, Union[int, str]]: A dictionary with an integer and a string as values.
@@ -171,6 +176,13 @@ def run_forecast(
         _conf["train_predict_ratio"] = train_predict_ratio
     if train_window is not None:
         _conf["train_window"] = validate_train_window(train_window)
+    if data_quality_thresholds is not None:
+        DataQualityThresholds.from_conf(data_quality_thresholds)  # raises ConfigurationError
+        _conf["data_quality_thresholds"] = OmegaConf.merge(
+            _conf.get("data_quality_thresholds") or OmegaConf.create(), OmegaConf.create(data_quality_thresholds)
+        )
+    if not require_common_end_date:
+        _conf["require_common_end_date"] = False
     if experiment_path is not None:
         _conf["experiment_path"] = experiment_path
     if evaluation_output is not None:
