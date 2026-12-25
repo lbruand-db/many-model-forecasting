@@ -19,11 +19,8 @@ from mmf_sa import Forecaster
 from mmf_sa.intervals.config import (
     central_levels, level_quantiles, requested_quantiles, resolve_prediction_intervals_conf,
 )
-from mmf_sa.intervals.quantiles import QUANTILE_COLUMN_PREFIX, quantile_key
-from mmf_sa.models.chronosforecast.ChronosPipeline import (
-    decode_quantile_forecasts,
-    encode_quantile_forecasts,
-    quantile_maps,
+from mmf_sa.intervals.quantiles import (
+    QUANTILE_COLUMN_PREFIX, decode_quantile_forecasts, encode_quantile_forecasts, quantile_key, quantile_maps,
 )
 from mmf_sa.models.statsforecast.StatsFcForecastingPipeline import StatsFcAutoETS
 
