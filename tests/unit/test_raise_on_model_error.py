@@ -183,3 +183,25 @@ def test_a_day_missing_from_the_source(spark, workdir, model, module, evaluated,
     assert rows == evaluated
     with pytest.raises(Exception, match=error):
         run(raise_on_model_error=True)
+
+
+@pytest.mark.parametrize("model_name", ["ChronosBoltTiny", "Chronos2"])
+def test_a_series_missing_an_origin_day_with_the_chronos_models(monkeypatch, model_name):
+    from mmf_sa.models.chronosforecast import ChronosPipeline
+
+    ds = pd.date_range("2026-08-01", "2026-08-31")
+    df = pd.concat([pd.DataFrame({"unique_id": u, "ds": ds, "y": np.arange(31.0)}) for u in ("a", "b")])
+    df = df[(df["unique_id"] == "a") | (df["ds"] != "2026-08-21")]
+
+    def predict(self, hist_df, val_df=None, curr_date=None, spark=None):
+        ids = hist_df["unique_id"].unique()
+        return pd.DataFrame({"unique_id": ids, "ds": [[curr_date]] * len(ids), "y": [np.array([1.0])] * len(ids)}), None
+
+    model_class = getattr(ChronosPipeline, model_name)
+    monkeypatch.setattr(model_class, "predict", predict)
+    params = dict(name=model_name, freq="D", prediction_length=1, backtest_length=14, stride=1, metric="mae",
+                  group_id="unique_id", date_col="ds", target="y")
+    start = pd.Timestamp("2026-08-17")
+    assert len(model_class(OmegaConf.create(params)).backtest(df, start=start)) == 27  # 2 x 14, minus the missing one
+    with pytest.raises(KeyError):
+        model_class(OmegaConf.create({**params, "raise_on_model_error": True})).backtest(df, start=start)
