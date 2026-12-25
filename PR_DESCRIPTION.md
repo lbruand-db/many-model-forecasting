@@ -59,6 +59,7 @@ At an origin `t`, the history is the rows with `t - offset(train_window) <= ds <
 ### 3. `raise_on_model_error`
 
 - It covers single series as well as whole models. A missing day usually fails one series, inside a Spark UDF or while computing its metric, and that error never reached `evaluate_models`.
+- Chronos-2 had its own copy of the per-series metric loop. It now inherits the shared one, so it is covered too.
 - Errors that fail the scoring of a whole model were already raised before this PR. They still are, with either value.
 
 ## Known limits
@@ -83,7 +84,7 @@ New unit tests, on pandas and local Spark:
   - Common end date, with and without `resample`.
   - Unknown keys and bad values.
   - The WARNING log.
-- **`tests/unit/test_raise_on_model_error.py` (16)**
+- **`tests/unit/test_raise_on_model_error.py` (18)**
   - A failing local, global and foundation model, in both modes.
   - A failing series.
   - `run_forecast` with a day missing from one series.
@@ -92,18 +93,16 @@ New unit tests, on pandas and local Spark:
 
 | Tree | Passed | Failed | Skipped |
 |---|---|---|---|
-| Base commit `e3387548` | 771 | 21 | 1 |
-| This branch merged with the current tip of `feature/subhourly-freq` (`edc486e`) | 873 | 4 | 4 |
+| Base: `feature/subhourly-freq` at `0075db4` | 824 | 4 | 3 |
+| This branch at `ffb8367` | 914 | 4 | 3 |
 
-The 4 failures also occur on the base commit:
+The 4 failures are the same on both:
 
 - `test_data_quality_checks.py::TestDataQualityChecksIntegration::test_full_pipeline_success` and `test_full_pipeline_with_removals`: their data breaks the common-end-date rule.
 - `test_prediction_intervals_conf.py::test_native_interval_flags_match_the_model_classes`: fails only in a full run, in a working directory that an earlier test deleted; it passes on its own.
 - `test_timesfm_native_quantiles.py::test_predict_single_quantile_columns_have_the_right_values`: an exact comparison that is off by 2e-15.
 
-The base commit's 17 other failures are the sub-hourly tests, for the same deleted working directory, which `edc486e` fixes for them.
-
-**Default behaviour, compared with the base commit.** `run_forecast` with no new parameter, on a 15min panel where the checks remove a negative and a short series, gives identical evaluation and scoring tables on both commits for SeasonalNaive, AutoTheta, MLForecastLGBM and ChronosBoltTiny. With `train_window=192`, ChronosBoltTiny received exactly 192 steps per series at every origin and at scoring.
+**Default behaviour, compared with the base commit** (measured before the rebase of #240, against `e3387548`)**.** `run_forecast` with no new parameter, on a 15min panel where the checks remove a negative and a short series, gives identical evaluation and scoring tables on both commits for SeasonalNaive, AutoTheta, MLForecastLGBM and ChronosBoltTiny. With `train_window=192`, ChronosBoltTiny received exactly 192 steps per series at every origin and at scoring.
 
 Not run: Databricks, GPUs, and the TimesFM, Moirai and `FF*` models with real weights. The repository has no ruff configuration; the new files pass `ruff check` (E, F, I).
 
